@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>グレイ-スコット 反応拡散シミュレーション</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen p-4">
+<div class="max-w-3xl mx-auto">
+  <h1 class="text-2xl font-bold text-center text-teal-400 mb-1">🧪 グレイ-スコット 反応拡散</h1>
+  <p class="text-center text-gray-400 text-sm mb-4">サンゴ・斑点・迷路パターンをリアルタイム生成</p>
+
+  <div class="flex flex-col md:flex-row gap-4">
+    <!-- コントロール -->
+    <div class="md:w-64 space-y-4">
+      <!-- プリセット -->
+      <div class="bg-gray-800 rounded-lg p-4">
+        <label class="block text-sm font-bold text-teal-400 mb-2">プリセット</label>
+        <div class="grid grid-cols-2 gap-2">
+          <button onclick="setPreset('coral')" class="py-2 bg-blue-800 hover:bg-blue-700 rounded text-xs" aria-label="サンゴプリセット">🪸 サンゴ</button>
+          <button onclick="setPreset('spots')" class="py-2 bg-orange-800 hover:bg-orange-700 rounded text-xs" aria-label="斑点プリセット">🐆 斑点</button>
+          <button onclick="setPreset('maze')" class="py-2 bg-green-800 hover:bg-green-700 rounded text-xs" aria-label="迷路プリセット">🌿 迷路</button>
+          <button onclick="setPreset('ripple')" class="py-2 bg-purple-800 hover:bg-purple-700 rounded text-xs" aria-label="波紋プリセット">💧 波紋</button>
+        </div>
+      </div>
+
+      <!-- パラメータ -->
+      <div class="bg-gray-800 rounded-lg p-4 space-y-3">
+        <label class="block text-sm font-bold text-teal-400">パラメータ</label>
+        <div>
+          <label class="text-xs text-gray-300">Feed rate (f): <span id="f-val">0.055</span></label>
+          <input type="range" id="f-slider" min="0.01" max="0.1" step="0.001" value="0.055"
+            oninput="params.f=parseFloat(this.value);document.getElementById('f-val').textContent=this.value"
+            class="w-full accent-teal-400 mt-1" aria-label="Feed rate">
+        </div>
+        <div>
+          <label class="text-xs text-gray-300">Kill rate (k): <span id="k-val">0.062</span></label>
+          <input type="range" id="k-slider" min="0.04" max="0.07" step="0.001" value="0.062"
+            oninput="params.k=parseFloat(this.value);document.getElementById('k-val').textContent=this.value"
+            class="w-full accent-teal-400 mt-1" aria-label="Kill rate">
+        </div>
+        <div>
+          <label class="text-xs text-gray-300">速度: <span id="speed-val">3</span> フレーム/step</label>
+          <input type="range" id="speed-slider" min="1" max="10" value="3"
+            oninput="stepsPerFrame=parseInt(this.value);document.getElementById('speed-val').textContent=this.value"
+            class="w-full accent-teal-400 mt-1" aria-label="シミュレーション速度">
+        </div>
+      </div>
+
+      <!-- ボタン -->
+      <div class="bg-gray-800 rounded-lg p-4 space-y-2">
+        <button onclick="togglePlay()" id="play-btn"
+          class="w-full py-2 bg-teal-600 hover:bg-teal-500 font-bold rounded" aria-label="再生または停止">
+          ⏸ 停止
+        </button>
+        <button onclick="resetSim()"
+          class="w-full py-2 bg-gray-700 hover:bg-gray-600 rounded text-sm" aria-label="シミュレーションをリセット">
+          🔄 リセット
+        </button>
+        <p class="text-xs text-gray-500 text-center">Canvasをクリックでシードを描画</p>
+      </div>
+
+      <!-- 世代カウント -->
+      <div class="bg-gray-800 rounded-lg p-3 text-center">
+        <span class="text-xs text-gray-400">世代</span>
+        <div id="gen-count" class="text-xl font-bold text-teal-400">0</div>
+      </div>
+    </div>
+
+    <!-- Canvas -->
+    <div class="flex-1">
+      <canvas id="canvas" width="200" height="200"
+        class="w-full aspect-square rounded-lg border border-gray-700 cursor-crosshair"
+        style="image-rendering: pixelated;"
+        onclick="addSeed(event)" aria-label="反応拡散シミュレーションCanvas"></canvas>
+    </div>
+  </div>
+
+  <div class="mt-4 bg-gray-800 rounded-lg p-3 text-xs text-gray-400">
+    <strong class="text-teal-400">グレイ-スコットモデル:</strong>
+    ∂u/∂t = Du∇²u - uv² + f(1-u) / ∂v/∂t = Dv∇²v + uv² - (f+k)v
+    — 化学物質AとBが反応・拡散して自然界のパターンを生成します。
+  </div>
+</div>
+
+<script>
+const W = 200, H = 200;
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const imageData = ctx.createImageData(W, H);
+
+let u = new Float32Array(W * H);
+let v = new Float32Array(W * H);
+let nu = new Float32Array(W * H);
+let nv = new Float32Array(W * H);
+
+let params = { Du: 0.2, Dv: 0.1, f: 0.055, k: 0.062 };
+let isPlaying = true, generation = 0, stepsPerFrame = 3;
+let animId = null;
+
+const PRESETS = {
+  coral:  { f: 0.055, k: 0.062 },
+  spots:  { f: 0.035, k: 0.065 },
+  maze:   { f: 0.029, k: 0.057 },
+  ripple: { f: 0.018, k: 0.051 },
+};
+
+function setPreset(name) {
+  const p = PRESETS[name];
+  params.f = p.f; params.k = p.k;
+  document.getElementById('f-slider').value = p.f;
+  document.getElementById('k-slider').value = p.k;
+  document.getElementById('f-val').textContent = p.f;
+  document.getElementById('k-val').textContent = p.k;
+  resetSim();
+}
+
+function resetSim() {
+  u.fill(1); v.fill(0);
+  // ランダムシード
+  for (let i = 0; i < 20; i++) {
+    const cx = Math.floor(Math.random() * (W - 20)) + 10;
+    const cy = Math.floor(Math.random() * (H - 20)) + 10;
+    for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) {
+      const idx = (cy + dy) * W + (cx + dx);
+      if (idx >= 0 && idx < W * H) { v[idx] = 1; u[idx] = 0.25; }
+    }
+  }
+  generation = 0;
+  document.getElementById('gen-count').textContent = 0;
+}
+
+function step() {
+  const Du = params.Du, Dv = params.Dv, f = params.f, k = params.k;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const idx = y * W + x;
+      const l = y * W + ((x - 1 + W) % W);
+      const r = y * W + ((x + 1) % W);
+      const t = ((y - 1 + H) % H) * W + x;
+      const b = ((y + 1) % H) * W + x;
+      const lu2 = u[l] + u[r] + u[t] + u[b] - 4 * u[idx];
+      const lv2 = v[l] + v[r] + v[t] + v[b] - 4 * v[idx];
+      const uvv = u[idx] * v[idx] * v[idx];
+      nu[idx] = u[idx] + Du * lu2 - uvv + f * (1 - u[idx]);
+      nv[idx] = v[idx] + Dv * lv2 + uvv - (f + k) * v[idx];
+      if (nu[idx] < 0) nu[idx] = 0;
+      if (nu[idx] > 1) nu[idx] = 1;
+      if (nv[idx] < 0) nv[idx] = 0;
+      if (nv[idx] > 1) nv[idx] = 1;
+    }
+  }
+  [u, nu] = [nu, u];
+  [v, nv] = [nv, v];
+}
+
+function colormap(t) {
+  // 青→白→黄→赤
+  if (t < 0.33) {
+    const s = t / 0.33;
+    return [Math.round(s * 255), Math.round(s * 255), 255];
+  } else if (t < 0.66) {
+    const s = (t - 0.33) / 0.33;
+    return [255, 255, Math.round((1 - s) * 255)];
+  } else {
+    const s = (t - 0.66) / 0.34;
+    return [255, Math.round((1 - s) * 255), 0];
+  }
+}
+
+function draw() {
+  for (let i = 0; i < W * H; i++) {
+    const t = Math.max(0, Math.min(1, v[i]));
+    const [r, g, b] = colormap(t);
+    imageData.data[i * 4] = r;
+    imageData.data[i * 4 + 1] = g;
+    imageData.data[i * 4 + 2] = b;
+    imageData.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(imageData, 0, 0);
+}
+
+function addSeed(e) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width, scaleY = H / rect.height;
+  const cx = Math.floor((e.clientX - rect.left) * scaleX);
+  const cy = Math.floor((e.clientY - rect.top) * scaleY);
+  for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+    const nx = cx + dx, ny = cy + dy;
+    if (nx >= 0 && nx < W && ny >= 0 && ny < H) {
+      const idx = ny * W + nx;
+      v[idx] = 1; u[idx] = 0.25;
+    }
+  }
+}
+
+function animate() {
+  if (isPlaying) {
+    for (let i = 0; i < stepsPerFrame; i++) step();
+    generation += stepsPerFrame;
+    document.getElementById('gen-count').textContent = generation;
+    draw();
+  }
+  animId = requestAnimationFrame(animate);
+}
+
+function togglePlay() {
+  isPlaying = !isPlaying;
+  document.getElementById('play-btn').textContent = isPlaying ? '⏸ 停止' : '▶ 再生';
+}
+
+resetSim();
+animate();
+</script>
+</body>
+</html>
